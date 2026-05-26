@@ -1,6 +1,7 @@
 from bs4 import BeautifulSoup
 from datetime import datetime, timedelta, timezone
 from src.crawlers.base_crawler import BaseCrawler
+import math
 import urllib.parse
 
 
@@ -19,12 +20,17 @@ class RelatedNewsCrawler(BaseCrawler):
         self.logger.info(f"Starting crawl for {self.source_name}")
         results = []
         seen = set()
+        per_query_limit = max(1, limit // len(self.queries))
+        date_windows = self._date_windows()
+        per_window_limit = max(1, math.ceil(per_query_limit / len(date_windows)))
 
         for query in self.queries:
-            for start_date, end_date in self._date_windows():
-                if len(results) >= limit:
+            query_count = 0
+            for start_date, end_date in date_windows:
+                if len(results) >= limit or query_count >= per_query_limit:
                     break
 
+                window_count = 0
                 params = {
                     "q": f"{query} after:{start_date} before:{end_date}",
                     "hl": "ko",
@@ -39,7 +45,11 @@ class RelatedNewsCrawler(BaseCrawler):
                 items = soup.select("item")
 
                 for item in items:
-                    if len(results) >= limit:
+                    if (
+                        len(results) >= limit
+                        or query_count >= per_query_limit
+                        or window_count >= per_window_limit
+                    ):
                         break
 
                     try:
@@ -57,6 +67,8 @@ class RelatedNewsCrawler(BaseCrawler):
                             continue
 
                         seen.add(detail_url)
+                        query_count += 1
+                        window_count += 1
                         results.append(
                             self.make_unified_data(
                                 title=title,
