@@ -12,59 +12,78 @@ class MbcCrawler(BaseCrawler):
         self.info_api_url = "https://mbcinfo.imbc.com/api/press/info"
         self.domain = "https://with.mbc.co.kr"
 
-    def crawl(self, limit=1):
+    def crawl(self, limit=1, progress_callback=None):
         self.logger.info(f"Starting crawl for {self.company} via API")
-        
-        params = {
-            "callback": "jQuery",
-            "opt": "0",
-            "keyword": "",
-            "page": "1",
-            "size": str(limit)
-        }
-        
-        response = self.fetch_url(self.list_api_url, params=params)
-        if not response:
-            return []
-
-        # JSONP 응답 처리 (jQuery(...); 또는 MBCInfoUtil...(...); 제거)
-        json_str = re.sub(r'^[a-zA-Z0-9_.]+\(|\);?\s*$', '', response.text.strip())
-        try:
-            data = json.loads(json_str)
-            items = data.get('list', [])
-        except Exception as e:
-            self.logger.error(f"Failed to parse MBC JSON: {e}")
-            return []
-        
         results = []
-        for item in items[:limit]:
+        page_size = min(100, max(1, limit))
+
+        for page_no in range(1, 101):
+            if len(results) >= limit:
+                break
+
+            params = {
+                "callback": "jQuery",
+                "opt": "0",
+                "keyword": "",
+                "page": str(page_no),
+                "size": str(page_size)
+            }
+            
+            response = self.fetch_url(self.list_api_url, params=params)
+            if not response:
+                break
+
+            json_str = re.sub(r'^[a-zA-Z0-9_.]+\(|\);?\s*$', '', response.text.strip())
             try:
-                code = item.get('code')
-                title = item.get('title')
-                raw_date = item.get('reg_dt_full') or item.get('reg_dt')
-                detail_url = f"{self.domain}/pr/press/view.html?idx={code}"
-                
-                # 상세 데이터 API 호출
-                detail_data = self.parse_detail(code)
-                if not detail_data:
-                    continue
-                
-                unified_data = self.make_unified_data(
-                    title=title,
-                    date=raw_date,
-                    content=detail_data['content'],
-                    url=detail_url,
-                    company=self.company,
-                    image_urls=detail_data.get('images', []),
-                    attachments=detail_data.get('attachments', [])
-                )
-                
-                results.append(unified_data)
-                self.logger.info(f"Successfully crawled: {title}")
-                
+                data = json.loads(json_str)
+                items = data.get('list', [])
             except Exception as e:
-                self.logger.error(f"Error processing MBC item: {e}")
-                continue
+                self.logger.error(f"Failed to parse MBC JSON: {e}")
+                break
+
+            if not items:
+                break
+
+            recent_count = 0
+            for item in items:
+                if len(results) >= limit:
+                    break
+
+                try:
+                    code = item.get('code')
+                    title = item.get('title')
+                    raw_date = item.get('reg_dt_full') or item.get('reg_dt')
+                    if not self.is_recent_date(raw_date, allow_unknown=False):
+                        continue
+
+                    recent_count += 1
+                    detail_url = f"{self.domain}/pr/press/view.html?idx={code}"
+                    
+                    detail_data = self.parse_detail(code)
+                    if not detail_data:
+                        continue
+                    
+                    unified_data = self.make_unified_data(
+                        title=title,
+                        date=raw_date,
+                        content=detail_data['content'],
+                        url=detail_url,
+                        company=self.company,
+                        image_urls=detail_data.get('images', []),
+                        attachments=detail_data.get('attachments', [])
+                    )
+                    
+                    results.append(unified_data)
+                    if progress_callback:
+                        progress_callback(len(results), limit, f"page {page_no}")
+                    self.logger.info(f"Successfully crawled: {title}")
+                    
+                except Exception as e:
+                    self.logger.error(f"Error processing MBC item: {e}")
+                    continue
+
+            if recent_count == 0:
+                break
                 
         return results
 

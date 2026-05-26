@@ -1,5 +1,6 @@
 import re
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 from bs4 import BeautifulSoup
 import requests
 from src.utils.logger import get_logger
@@ -36,9 +37,18 @@ class BaseCrawler:
         """다양한 날짜 형식을 YYYY-MM-DD로 변환"""
         if not raw_date:
             return None
+
+        raw_date = str(raw_date).strip()
+
+        try:
+            parsed = parsedate_to_datetime(raw_date)
+            if parsed:
+                return parsed.date().isoformat()
+        except (TypeError, ValueError, IndexError):
+            pass
             
         # 숫자만 추출 (예: 2026.03.18, 2026/03/18, 2026-03-18, 26.03.18)
-        nums = re.findall(r'\d+', str(raw_date))
+        nums = re.findall(r'\d+', raw_date)
         
         if len(nums) >= 3:
             year, month, day = nums[0], nums[1], nums[2]
@@ -52,6 +62,41 @@ class BaseCrawler:
             except (ValueError, TypeError):
                 return None
         
+        return None
+
+    def is_recent_date(self, raw_date, max_age_days=365, allow_unknown=True):
+        """날짜가 최근 max_age_days 이내인지 확인"""
+        formatted_date = self.format_date(raw_date)
+        if not formatted_date:
+            return allow_unknown
+
+        try:
+            item_date = datetime.strptime(formatted_date, "%Y-%m-%d").date()
+        except ValueError:
+            return allow_unknown
+
+        today = datetime.now(timezone.utc).date()
+        return today - timedelta(days=max_age_days) <= item_date <= today + timedelta(days=1)
+
+    def make_dedupe_key(self, item):
+        """크롤러 결과 중복 제거용 키 생성"""
+        if not item:
+            return None
+
+        detail_url = item.get("detail_url")
+        if detail_url:
+            return f"url:{detail_url.strip()}"
+
+        doc_id = item.get("doc_id")
+        if doc_id:
+            return f"doc:{doc_id.strip()}"
+
+        title = item.get("title") or ""
+        date = item.get("date") or ""
+        source = item.get("source") or self.source_name
+        if title:
+            return f"title:{source}:{date}:{title.strip()}"
+
         return None
 
     def make_unified_data(self, title, date, content, url, doc_id=None, company=None, summary=None, department=None, author=None, image_urls=None, attachments=None, hashtags=None, references=None):

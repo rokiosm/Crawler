@@ -10,71 +10,86 @@ class NspCrawler(BaseCrawler):
         self.api_url = "https://nsp.nanet.go.kr/search/searchInnerList.do"
         self.detail_base_url = "https://nsp.nanet.go.kr/trend/latest/detail.do"
 
-    def crawl(self, limit=10):
+    def crawl(self, limit=10, progress_callback=None):
         self.logger.info(f"Starting crawl for {self.source_name}")
-        
-        payload = {
-            "collection": "trend",
-            "query": "",
-            "listCount": str(limit),
-            "startCount": 0
-        }
-        
         headers = {
             "Content-Type": "application/json;charset=UTF-8",
             "X-Requested-With": "XMLHttpRequest",
             "Referer": "https://nsp.nanet.go.kr/trend/latest/list.do"
         }
 
-        response = self.fetch_url(self.api_url, method="POST", json=payload, headers=headers)
-        if not response:
-            return []
-
-        try:
-            data = response.json()
-            items = data.get('searchResultMap', {}).get('searchResultList', [])
-        except Exception as e:
-            self.logger.error(f"Failed to parse JSON response: {e}")
-            return []
-        
         results = []
-        for item in items[:limit]:
-            try:
-                control_no = item.get('latestTrendControlNo')
-                title = item.get('title')
-                publish_date = item.get('publishDt')
-                company = item.get('publisher') # 발행 기관
-                
-                if not control_no:
-                    continue
-                
-                detail_url = f"{self.detail_base_url}?latestTrendControlNo={control_no}&listChk=list"
-                
-                # 상세 페이지 파싱 (NSP는 CSR성향이 있지만 상세는 SSR인 경우가 많음)
-                detail_data = self.parse_detail(detail_url)
-                
-                # NSP 특화: 해시태그 수집 (summary 필드 등에 활용 가능)
-                hashtags_str = item.get('hashtag', '')
-                hashtag_list = [t.strip() for t in hashtags_str.split(',') if t.strip()] if hashtags_str else []
-                
-                unified_data = self.make_unified_data(
-                    title=title,
-                    date=publish_date,
-                    content=detail_data['content'] if detail_data else None,
-                    url=detail_url,
-                    company=company,
-                    summary=hashtags_str if hashtags_str else None,
-                    hashtags=hashtag_list,
-                    references=[],
-                    attachments=detail_data.get('attachments', []) if detail_data else []
-                )
+        page_size = min(100, max(1, limit))
 
-                results.append(unified_data)
-                self.logger.info(f"Successfully crawled: {title}")
-                
+        for start_count in range(0, limit, page_size):
+            payload = {
+                "collection": "trend",
+                "query": "",
+                "listCount": str(page_size),
+                "startCount": start_count
+            }
+
+            response = self.fetch_url(self.api_url, method="POST", json=payload, headers=headers)
+            if not response:
+                break
+
+            try:
+                data = response.json()
+                items = data.get('searchResultMap', {}).get('searchResultList', [])
             except Exception as e:
-                self.logger.error(f"Error processing item: {e}")
-                continue
+                self.logger.error(f"Failed to parse JSON response: {e}")
+                break
+
+            if not items:
+                break
+
+            recent_count = 0
+            for item in items:
+                if len(results) >= limit:
+                    break
+
+                try:
+                    control_no = item.get('latestTrendControlNo')
+                    title = item.get('title')
+                    publish_date = item.get('publishDt')
+                    company = item.get('publisher') # 발행 기관
+                    
+                    if not control_no:
+                        continue
+                    if not self.is_recent_date(publish_date, allow_unknown=False):
+                        continue
+
+                    recent_count += 1
+                    
+                    detail_url = f"{self.detail_base_url}?latestTrendControlNo={control_no}&listChk=list"
+                    detail_data = self.parse_detail(detail_url)
+                    
+                    hashtags_str = item.get('hashtag', '')
+                    hashtag_list = [t.strip() for t in hashtags_str.split(',') if t.strip()] if hashtags_str else []
+                    
+                    unified_data = self.make_unified_data(
+                        title=title,
+                        date=publish_date,
+                        content=detail_data['content'] if detail_data else None,
+                        url=detail_url,
+                        company=company,
+                        summary=hashtags_str if hashtags_str else None,
+                        hashtags=hashtag_list,
+                        references=[],
+                        attachments=detail_data.get('attachments', []) if detail_data else []
+                    )
+
+                    results.append(unified_data)
+                    if progress_callback:
+                        progress_callback(len(results), limit, f"offset {start_count}")
+                    self.logger.info(f"Successfully crawled: {title}")
+                    
+                except Exception as e:
+                    self.logger.error(f"Error processing item: {e}")
+                    continue
+
+            if len(results) >= limit or recent_count == 0:
+                break
                 
         return results
 

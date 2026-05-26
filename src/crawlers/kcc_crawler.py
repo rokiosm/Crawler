@@ -9,67 +9,87 @@ class KccCrawler(BaseCrawler):
         self.base_url = "https://www.kcc.go.kr/user.do?boardId=1113&page=A05030000"
         self.domain = "https://www.kcc.go.kr"
 
-    def crawl(self, limit=10):
+    def crawl(self, limit=10, progress_callback=None):
         self.logger.info(f"Starting crawl for {self.source_name}")
-        response = self.fetch_url(self.base_url)
-        if not response:
-            return []
-
-        soup = BeautifulSoup(response.text, 'html.parser')
-        # 방통위 목록 테이블 행 추출
-        rows = soup.select('table tbody tr')
-        
         results = []
-        for row in rows[:limit]:
-            try:
-                # 공지사항 등 번호가 없는 행 제외 (보통 '공지'라고 써있거나 비어있음)
-                num_elem = row.select_one('td:nth-child(1)')
-                if num_elem and '공지' in num_elem.get_text():
+
+        for page_no in range(1, 101):
+            if len(results) >= limit:
+                break
+
+            list_url = f"{self.base_url}&cp={page_no}"
+            response = self.fetch_url(list_url)
+            if not response:
+                break
+
+            soup = BeautifulSoup(response.text, 'html.parser')
+            rows = soup.select('table tbody tr')
+            if not rows:
+                break
+
+            recent_count = 0
+            dated_count = 0
+            for row in rows:
+                if len(results) >= limit:
+                    break
+
+                try:
+                    # 공지사항 등 번호가 없는 행 제외 (보통 '공지'라고 써있거나 비어있음)
+                    num_elem = row.select_one('td:nth-child(1)')
+                    if num_elem and '공지' in num_elem.get_text():
+                        continue
+
+                    title_elem = row.select_one('td:nth-child(2) a')
+                    date_elem = row.select_one('td:nth-child(6)')
+                    
+                    if not title_elem or not date_elem:
+                        continue
+                    
+                    title = title_elem.get_text(strip=True)
+                    raw_date = date_elem.get_text(strip=True)
+                    dated_count += 1
+                    if not self.is_recent_date(raw_date, allow_unknown=False):
+                        continue
+
+                    recent_count += 1
+                    
+                    # 상세 페이지 링크 추출 (onclick 속성에서 seq 추출하는 경우도 있음)
+                    onclick = title_elem.get('onclick', '')
+                    detail_url = list_url
+                    
+                    match = re.search(r"viewBoard\('(\d+)',", onclick)
+                    if match:
+                        seq = match.group(1)
+                        detail_url = f"{self.domain}/user.do?boardId=1113&page=A05030000&boardSeq={seq}&boardMode=view"
+                    else:
+                        href = title_elem.get('href', '')
+                        detail_url = urllib.parse.urljoin(list_url, href)
+
+                    detail_data = self.parse_detail(detail_url)
+                    if not detail_data:
+                        continue
+                    
+                    unified_data = self.make_unified_data(
+                        title=title,
+                        date=raw_date,
+                        content=detail_data['content'],
+                        url=detail_url,
+                        attachments=detail_data.get('attachments', []),
+                        department=detail_data.get('department'),
+                        author=detail_data.get('author')
+                    )
+                    
+                    results.append(unified_data)
+                    if progress_callback:
+                        progress_callback(len(results), limit, f"page {page_no}")
+                    self.logger.info(f"Successfully crawled: {title}")
+                    
+                except Exception as e:
+                    self.logger.error(f"Error parsing row: {e}")
                     continue
 
-                title_elem = row.select_one('td:nth-child(2) a')
-                date_elem = row.select_one('td:nth-child(6)')
-                
-                if not title_elem or not date_elem:
-                    continue
-                
-                title = title_elem.get_text(strip=True)
-                raw_date = date_elem.get_text(strip=True)
-                
-                # 상세 페이지 링크 추출 (onclick 속성에서 seq 추출하는 경우도 있음)
-                onclick = title_elem.get('onclick', '')
-                detail_url = self.base_url # 기본값
-                
-                match = re.search(r"viewBoard\('(\d+)',", onclick)
-                if match:
-                    seq = match.group(1)
-                    # KCC 상세 페이지 URL 구조 맞춤 (예시 seq를 활용한 파라미터 조합)
-                    detail_url = f"{self.domain}/user.do?boardId=1113&page=A05030000&boardSeq={seq}&boardMode=view"
-                else:
-                    href = title_elem.get('href', '')
-                    detail_url = urllib.parse.urljoin(self.base_url, href)
-
-                # 상세 페이지 파싱
-                detail_data = self.parse_detail(detail_url)
-                if not detail_data:
-                    continue
-                
-                unified_data = self.make_unified_data(
-                    title=title,
-                    date=raw_date,
-                    content=detail_data['content'],
-                    url=detail_url,
-                    attachments=detail_data.get('attachments', []),
-                    department=detail_data.get('department'),
-                    author=detail_data.get('author')
-                )
-                
-                results.append(unified_data)
-                self.logger.info(f"Successfully crawled: {title}")
-                
-            except Exception as e:
-                self.logger.error(f"Error parsing row: {e}")
-                continue
+            if dated_count and recent_count == 0:
+                break
                 
         return results
 
